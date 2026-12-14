@@ -1,3 +1,4 @@
+import os
 import streamlit as st
 import happybase
 import time
@@ -124,24 +125,174 @@ with tab2:
                 pass
 
 # ----------------- TAB 3: OLAP & ML ANALYTICS -----------------
-with tab3:
-    st.subheader("Phân tích nhu cầu & rủi ro giao trễ theo khung giờ (Spark OLAP)")
-    
-    # Bảng số liệu phân tích khung giờ từ Giai đoạn 3
-    sample_hourly_data = {
-        "Khung giờ": [f"{h}:00" for h in range(7, 21)],
-        "Tổng đơn hàng": [12000, 35000, 68000, 95000, 84000, 62000, 71000, 89000, 110000, 98000, 75000, 51000, 32000, 15000],
-        "Tỷ lệ trễ (%)": [12.5, 14.2, 18.9, 24.5, 22.1, 16.3, 17.8, 26.4, 28.9, 25.1, 19.3, 15.4, 13.1, 11.8]
-    }
-    df_chart = pd.DataFrame(sample_hourly_data)
 
-    c_chart1, c_chart2 = st.columns(2)
-    with c_chart1:
-        fig1 = px.bar(df_chart, x="Khung giờ", y="Tổng đơn hàng", title="Lưu lượng đơn hàng theo khung giờ trong ngày", color_discrete_sequence=["#00ADB5"])
+# ----------------- TAB 3: SPARK OLAP ANALYTICS -----------------
+with tab3:
+    st.subheader("Phân tích nhu cầu & thời gian giao hàng (Spark OLAP)")
+
+    # Đọc dữ liệu CSV được xuất từ Spark
+    data_dir = os.path.join(os.path.dirname(__file__), "dashboard_data")
+
+    try:
+        df_hourly = pd.read_csv(
+            os.path.join(data_dir, "hourly_demand.csv")
+        )
+
+        df_daily = pd.read_csv(
+            os.path.join(data_dir, "daily_activity.csv")
+        )
+
+        # Bộ lọc thành phố
+        cities = ["Tất cả"] + sorted(df_hourly["city"].dropna().unique().tolist())
+
+        selected_city = st.selectbox(
+            "Chọn thành phố:",
+            cities,
+            key="analytics_city"
+        )
+
+        if selected_city != "Tất cả":
+            df_hourly = df_hourly[df_hourly["city"] == selected_city]
+            df_daily = df_daily[df_daily["city"] == selected_city]
+
+# Tổng hợp dữ liệu theo giờ
+        hourly_summary = df_hourly.groupby("accept_hour").agg(
+            total_orders=("total_orders", "sum"),
+            long_duration_orders=("long_duration_orders", "sum"),
+            avg_duration_min=("avg_duration_min", "mean")
+        ).reset_index()
+
+        # Tính tỷ lệ đơn có thời gian giao trên 180 phút
+        hourly_summary["long_duration_rate_pct"] = (
+            hourly_summary["long_duration_orders"]
+            / hourly_summary["total_orders"] * 100
+        )
+
+        # Tính thời gian giao trung bình có trọng số theo số đơn
+        weighted_duration = (
+            df_hourly["avg_duration_min"] * df_hourly["total_orders"]
+        ).sum() / df_hourly["total_orders"].sum()
+
+        total_orders = int(df_hourly["total_orders"].sum())
+        long_orders = int(df_hourly["long_duration_orders"].sum())
+        long_rate = long_orders / total_orders * 100 if total_orders else 0
+
+
+        # Các chỉ số tổng quan
+        st.markdown("### Tổng quan hoạt động giao hàng")
+
+        c1, c2, c3, c4 = st.columns(4)
+
+        c1.metric("Tổng đơn hàng", f"{total_orders:,}")
+        c2.metric("Đơn giao trên 180 phút", f"{long_orders:,}")
+        c3.metric("Tỷ lệ đơn giao trên 180 phút", f"{long_rate:.2f}%")
+        c4.metric("Thời gian giao trung bình", f"{weighted_duration:.2f} phút")
+
+        st.divider()
+
+        # Biểu đồ 1: Số lượng đơn theo giờ
+        st.markdown("### 1. Nhu cầu giao hàng theo khung giờ")
+
+        fig1 = px.bar(
+            hourly_summary,
+            x="accept_hour",
+            y="total_orders",
+            labels={
+                "accept_hour": "Giờ tiếp nhận đơn",
+                "total_orders": "Số lượng đơn"
+            },
+            title="Số lượng đơn hàng theo từng giờ",
+            color_discrete_sequence=["#00ADB5"]
+        )
+
+        fig1.update_xaxes(dtick=1)
         st.plotly_chart(fig1, use_container_width=True)
-    with c_chart2:
-        fig2 = px.line(df_chart, x="Khung giờ", y="Tỷ lệ trễ (%)", title="Biến động tỷ lệ giao trễ theo khung giờ (đỉnh điểm lúc 11h & 15h)", markers=True, color_discrete_sequence=["#FF5722"])
+
+        # Biểu đồ 2: Tỷ lệ đơn giao trên 180 phút
+        st.markdown("### 2. Tỷ lệ đơn có thời gian giao dài")
+
+        fig2 = px.line(
+            hourly_summary,
+            x="accept_hour",
+            y="long_duration_rate_pct",
+            markers=True,
+            labels={
+                "accept_hour": "Giờ tiếp nhận đơn",
+                "long_duration_rate_pct": "Tỷ lệ (%)"
+            },
+            title="Tỷ lệ đơn có thời gian giao trên 180 phút theo giờ",
+            color_discrete_sequence=["#FF5722"]
+        )
+
+        fig2.update_xaxes(dtick=1)
         st.plotly_chart(fig2, use_container_width=True)
+
+        # Biểu đồ 3: Thời gian giao trung bình
+        st.markdown("### 3. Thời gian giao trung bình theo khung giờ")
+
+        fig3 = px.bar(
+            hourly_summary,
+            x="accept_hour",
+            y="avg_duration_min",
+            labels={
+                "accept_hour": "Giờ tiếp nhận đơn",
+                "avg_duration_min": "Thời gian (phút)"
+            },
+            title="Thời gian giao trung bình theo giờ",
+            color_discrete_sequence=["#6C63FF"]
+        )
+
+        fig3.update_xaxes(dtick=1)
+        st.plotly_chart(fig3, use_container_width=True)
+
+        # Biểu đồ 4: Hoạt động lấy hàng và giao hàng theo ngày
+        st.markdown("### 4. So sánh hoạt động lấy hàng và giao hàng")
+
+        daily_summary = df_daily.groupby("ds").agg(
+            pickup_orders=("pickup_orders", "sum"),
+            delivery_orders=("delivery_orders", "sum")
+        ).reset_index().sort_values("ds")
+
+        daily_chart = daily_summary.melt(
+            id_vars=["ds"],
+            value_vars=["pickup_orders", "delivery_orders"],
+            var_name="Loại hoạt động",
+            value_name="Số lượng đơn"
+        )
+
+        daily_chart["Loại hoạt động"] = daily_chart["Loại hoạt động"].map({
+            "pickup_orders": "Lấy hàng",
+            "delivery_orders": "Giao hàng"
+        })
+
+        fig4 = px.line(
+            daily_chart,
+            x="ds",
+            y="Số lượng đơn",
+            color="Loại hoạt động",
+            markers=True,
+            labels={"ds": "Mã ngày (ds)"},
+            title="Số đơn lấy hàng và giao hàng theo mã ngày"
+        )
+
+        st.plotly_chart(fig4, use_container_width=True)
+
+        # Bảng dữ liệu tổng hợp theo giờ
+        with st.expander("Xem bảng dữ liệu phân tích chi tiết"):
+            st.dataframe(
+                hourly_summary,
+                use_container_width=True
+            )
+
+    except FileNotFoundError:
+        st.error(
+            "Không tìm thấy dữ liệu dashboard_data. "
+            "Hãy kiểm tra hai file CSV đã được xuất từ Spark."
+        )
+
+    except Exception as e:
+        st.error(f"Lỗi khi đọc hoặc trực quan hóa dữ liệu: {e}")
+
 
 # ----------------- TAB 4: INSERT DATA -----------------
 with tab4:
